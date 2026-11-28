@@ -189,6 +189,12 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
     chrome.tabs.query({ active: true, currentWindow: true }).then(([t]) => t && pickInTab(t.id));
     return;
   }
+  if (m.type === "tts-open-reader") { // a Google Doc's plain view, next to it
+    if (/^https:\/\/docs\.google\.com\/document\/(u\/\d+\/)?d\/[\w-]+\/mobilebasic(\?[^#]*)?#tts-pick$/.test(m.url || "")) {
+      chrome.tabs.create({ url: m.url, ...(sender.tab ? { index: sender.tab.index + 1, openerTabId: sender.tab.id } : {}) });
+    }
+    return;
+  }
   if (m.type === "tts-cache") { // popup: stats / clear
     toOffscreen({ type: "cache-" + m.op }).then(reply, (e) => reply({ error: String(e) }));
     return true;
