@@ -12,11 +12,11 @@ const DEFAULTS = {
   cache: true, // reuse audio already synthesized (offscreen.js, IndexedDB)
   servers: {
     clark: "http://localhost:50300",
-    baldree: "http://localhost:50301",
+    voice2: "http://localhost:50301",
     ...(self.TTS_SERVERS || {}),
   },
 };
-const VOICE_NAMES = { clark: "Clark", baldree: "Baldree" };
+const VOICE_NAMES = { clark: "Clark", voice2: "Voice 2" };
 
 async function settings() {
   const s = await chrome.storage.sync.get(DEFAULTS);

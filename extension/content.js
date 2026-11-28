@@ -285,8 +285,8 @@
       if (!b) return;
       const a = b.dataset.a;
       if (b.classList.contains("voice")) {
-        voice = voice === "clark" ? "baldree" : "clark";
-        $(".voice").textContent = voice === "clark" ? "Clark" : "Baldree";
+        voice = voice === "clark" ? "voice2" : "clark";
+        $(".voice").textContent = voice === "clark" ? "Clark" : "Voice 2";
         return send({ action: "voice", value: voice });
       }
       if (a === "slower" || a === "faster") {
@@ -332,7 +332,7 @@
     ui = {
       set(o) {
         if (o.rate != null) { rate = o.rate; $(".rate").textContent = rate + "×"; }
-        if (o.voice) { voice = o.voice; $(".voice").textContent = voice === "clark" ? "Clark" : "Baldree"; }
+        if (o.voice) { voice = o.voice; $(".voice").textContent = voice === "clark" ? "Clark" : "Voice 2"; }
         if (o.playing != null) $(".pp").textContent = o.playing ? "⏸" : "▶";
         if (o.status != null) { const st = $(".st"); st.textContent = o.status; st.className = o.error ? "st err" : "st"; st.title = o.status; }
       },

@@ -466,7 +466,7 @@ class ReadAloudService : AccessibilityService(), Player.Listener {
             setPadding(dp(6f), dp(2f), dp(6f), dp(2f)); elevation = dp(6f).toFloat()
         }
         pillVoice = btn("", "Switch voice") {
-            val v = if (prefs.voice == "clark") "baldree" else "clark"
+            val v = if (prefs.voice == "clark") "voice2" else "clark"
             prefs.voice = v; player.setVoice(v, prefs.server(v)); refreshPill()
         }.apply { setTextColor(0xFF7FB2FF.toInt()) }
         p.addView(pillVoice)
