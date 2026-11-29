@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "Read Aloud (Clark / Baldree)",
+  "name": "Read Aloud",
   "short_name": "Read Aloud",
   "version": "0.1.0",
-  "description": "Highlight text, right-click, and hear it in Clark's or Travis Baldree's voice from your own TTS servers, at your speed, with word highlighting.",
+  "description": "Highlight text, right-click, and hear it read aloud from your own TTS server, at your speed, with word highlighting.",
   "permissions": [
     "contextMenus",
     "offscreen",

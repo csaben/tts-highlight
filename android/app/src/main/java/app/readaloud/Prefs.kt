@@ -39,11 +39,11 @@ class Prefs(ctx: Context) {
 
     fun server(v: String = voice): String =
         sp.getString("server.$v", null)?.takeIf { it.isNotBlank() }
-            ?: if (v == "baldree") BuildConfig.BALDREE_URL else BuildConfig.CLARK_URL
+            ?: if (v == "voice2") BuildConfig.VOICE2_URL else BuildConfig.CLARK_URL
     fun setServer(v: String, url: String) = sp.edit().putString("server.$v", url.trim().trimEnd('/')).apply()
 
     companion object {
-        val VOICES = listOf("clark", "baldree")
-        val NAMES = mapOf("clark" to "Clark", "baldree" to "Baldree")
+        val VOICES = listOf("clark", "voice2")
+        val NAMES = mapOf("clark" to "Clark", "voice2" to "Voice 2")
     }
 }

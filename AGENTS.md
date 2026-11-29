@@ -1,7 +1,7 @@
 # tts-highlight
 
-Chrome extension: select text, right-click **Read aloud** (or Alt+Shift+R), hear it in Clark's
-or Travis Baldree's voice from cradle's GPUs at a default speed (2×), with a sentence highlight
+Chrome extension: select text, right-click **Read aloud** (or Alt+Shift+R), hear it in one of two
+voices (Clark, Voice 2) from your own TTS servers at a default speed (2×), with a sentence highlight
 and an estimated word highlight that follows the audio.
 
 ## Install
@@ -24,7 +24,7 @@ needed if background.js is broken badly enough that the watcher never runs.
 - `extension/segment.js`: sentence splitter shared by content + background. First chunk ≤ 90
   chars so audio starts in ~1–1.5 s.
 - `test/e2e.mjs`: Playwright Chromium loads the unpacked extension and checks highlights move.
-  `cd test && PLAYWRIGHT_BROWSERS_PATH=$PWD/.browsers node e2e.mjs clark|baldree`
+  `cd test && PLAYWRIGHT_BROWSERS_PATH=$PWD/.browsers node e2e.mjs clark|voice2`
 
 ## Servers (GPU box on a private network, no auth)
 
@@ -34,12 +34,8 @@ Servers. Without either, it defaults to `http://localhost:50300` / `:50301`. Thi
 public: never commit hostnames, IPs, usernames or keys.
 
 - Clark: `clark-voice.service`, :50300, GPU 0, `ckpt/clark`.
-- Baldree: `baldree-voice.service`, :50301, GPU 1, `ckpt/baldree` (unit created 2026-11-13 by
-  copying clark-voice's unit). Versioned copy in `cradle/baldree-voice.service` (uses `%h`
-  for home, `%H` for hostname); to reinstall: `scp cradle/baldree-voice.service
-  <user>@<gpu-host>:.config/systemd/user/` then
-  `systemctl --user daemon-reload && systemctl --user enable --now baldree-voice`. Its `/llms.txt` still says "Clark" because the text is hardcoded
-  in `tts_dots/service.py`.
+- Voice 2: :50301, GPU 1, a second unit copied from clark-voice's. Unit files live in
+  `cradle/*.service`, which is gitignored: keep them local, never commit them.
 - Both are `~/Code/tts-workspace/dots-tts` `python -m tts_dots.service`, `POST /synthesize`.
   Each sentence takes about 1–2 s at 16 steps, about 0.9 s at 8 steps (popup → Servers → Quality).
 
@@ -150,7 +146,7 @@ Kotlin, no Compose, Gradle 8.14.3 / AGP 8.13, minSdk 30.
   either side).
 - `Player.kt` = `offscreen.js`: sequential fetch 3 ahead, disk cache (`AudioCache`, same key,
   500 MB LRU), `PlaybackParams` speed with pitch 1.
-- Server URLs: `android/local.properties` (gitignored) `tts.clark=` / `tts.baldree=`, baked into
+- Server URLs: `android/local.properties` (gitignored) `tts.clark=` / `tts.voice2=`, baked into
   `BuildConfig`; editable in the app. Release is signed with the local debug keystore so updates
   install over each other, and is arm64-only (21 MB vs 50 MB).
 

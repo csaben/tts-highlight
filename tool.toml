@@ -1,0 +1,21 @@
+# Listing on tools.clarksaben.com (published by csaben/release-kit on each v* tag)
+name = "tts-highlight"
+title = "Read Aloud"
+tagline = "Select text, hear it read aloud, and follow along with sentence and word highlighting."
+description = """
+A Chrome extension: select text and right-click Read aloud (or Alt+Shift+R), or tap Alt and \
+click any paragraph to read from there to the end of the page. The current sentence and an \
+estimated current word are highlighted as the audio plays. It handles math (KaTeX, MathJax), \
+X/Twitter threads and Google Docs, with a speed control and a pronunciation list."""
+icon = "extension/icons/128.png"
+repo = "https://github.com/csaben/tts-highlight"
+price_usd = 0
+notes = [
+  "Bring your own voice server: the extension speaks to a TTS server you run. The repo's server/ has a one-file Kokoro server; see the README quickstart.",
+]
+
+[targets.chrome]
+label = "Chrome extension (zip)"
+install = "Unzip, open chrome://extensions, turn on Developer mode, click Load unpacked and pick the unzipped folder."
+signed = false
+signing_note = "Not in the Chrome Web Store, so Chrome shows a Developer mode warning."

@@ -8,13 +8,13 @@ async function load() {
   $("#steps").value = s.steps;
   $("#stv").textContent = s.steps;
   $("#s-clark").value = s.servers.clark;
-  $("#s-baldree").value = s.servers.baldree;
+  $("#s-voice2").value = s.servers.voice2;
   $("#auto").checked = s.autoAcronyms;
   $("#cache").checked = s.cache;
   $("#alttog").checked = s.altToggle;
   if (document.activeElement !== $("#lex")) $("#lex").value = s.lex;
   if (s.lex) $("#pron").open = true;
-  for (const v of ["clark", "baldree"]) health(v, s.servers[v]);
+  for (const v of ["clark", "voice2"]) health(v, s.servers[v]);
   return s;
 }
 
@@ -47,7 +47,7 @@ $("#rate").onchange = (e) =>
   chrome.runtime.sendMessage({ type: "tts-control", action: "rate", value: +e.target.value });
 $("#steps").oninput = (e) => ($("#stv").textContent = e.target.value);
 $("#steps").onchange = (e) => chrome.storage.sync.set({ steps: +e.target.value });
-for (const v of ["clark", "baldree"]) {
+for (const v of ["clark", "voice2"]) {
   $("#s-" + v).onchange = async (e) => {
     const servers = { ...cur.servers, [v]: e.target.value.trim().replace(/\/+$/, "") };
     await chrome.storage.sync.set({ servers });

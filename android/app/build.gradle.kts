@@ -7,7 +7,7 @@ plugins {
 
 // Voice server URLs come from android/local.properties (gitignored), e.g.
 //   tts.clark=http://your-gpu-host:50300
-//   tts.baldree=http://your-gpu-host:50301
+//   tts.voice2=http://your-gpu-host:50301
 val local = Properties().apply {
     val f = rootProject.file("local.properties")
     if (f.exists()) f.inputStream().use { load(it) }
@@ -24,7 +24,7 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         buildConfigField("String", "CLARK_URL", localUrl("tts.clark", "http://localhost:50300"))
-        buildConfigField("String", "BALDREE_URL", localUrl("tts.baldree", "http://localhost:50301"))
+        buildConfigField("String", "VOICE2_URL", localUrl("tts.voice2", "http://localhost:50301"))
     }
     buildFeatures { buildConfig = true }
     signingConfigs {

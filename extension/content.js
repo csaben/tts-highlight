@@ -28,6 +28,14 @@
     [/(^|\.)(x|twitter)\.com$/, '[data-testid="tweetText"]'],
   ];
   const PAGE_ONLY = (SITE_ONLY.find(([re]) => re.test(location.hostname)) || [])[1] || null;
+  // Google Docs draws the document on a canvas: there's no text in the page to index. Picking
+  // there opens the doc's plain read-only view (/mobilebasic) in a new tab, in pick mode.
+  const DOCS = location.hostname === "docs.google.com" && /^\/document\/(u\/\d+\/)?d\/[\w-]+\/(edit|view)/.test(location.pathname);
+  function openDocsReader() {
+    const tab = new URLSearchParams(location.search).get("tab");
+    const url = `${location.origin}${location.pathname.replace(/\/(edit|view).*$/, "/mobilebasic")}${tab ? `?tab=${encodeURIComponent(tab)}` : ""}#tts-pick`;
+    try { chrome.runtime.sendMessage({ type: "tts-open-reader", url }).catch(() => {}); } catch {}
+  }
   const hasHL = typeof Highlight !== "undefined" && CSS.highlights;
 
   let doc = null; // {full, pieces, segs:[{start,end,words:[{start,end,w}]}]}
@@ -277,8 +285,8 @@
       if (!b) return;
       const a = b.dataset.a;
       if (b.classList.contains("voice")) {
-        voice = voice === "clark" ? "baldree" : "clark";
-        $(".voice").textContent = voice === "clark" ? "Clark" : "Baldree";
+        voice = voice === "clark" ? "voice2" : "clark";
+        $(".voice").textContent = voice === "clark" ? "Clark" : "Voice 2";
         return send({ action: "voice", value: voice });
       }
       if (a === "slower" || a === "faster") {
@@ -324,7 +332,7 @@
     ui = {
       set(o) {
         if (o.rate != null) { rate = o.rate; $(".rate").textContent = rate + "×"; }
-        if (o.voice) { voice = o.voice; $(".voice").textContent = voice === "clark" ? "Clark" : "Baldree"; }
+        if (o.voice) { voice = o.voice; $(".voice").textContent = voice === "clark" ? "Clark" : "Voice 2"; }
         if (o.playing != null) $(".pp").textContent = o.playing ? "⏸" : "▶";
         if (o.status != null) { const st = $(".st"); st.textContent = o.status; st.className = o.error ? "st err" : "st"; st.title = o.status; }
       },
@@ -497,6 +505,7 @@
   // so you can jump around; tap Alt again (or Esc / ✕) to close.
   let pickMode = false, pickSticky = false, banner = null;
   function startPick(sticky = false) {
+    if (DOCS) return openDocsReader();
     if (!document.body) return;
     if (pickMode && pickSticky !== sticky) endPick(); // rebuild banner with the right text
     pickMode = true;
@@ -545,7 +554,7 @@
       if (area === "sync" && c.altToggle && alive()) altToggle = c.altToggle.newValue !== false;
     });
   } catch {}
-  window.addEventListener("keydown", (e) => {
+  function onKeyDown(e) {
     if (!alive()) return teardown();
     const bareAlt = e.key === "Alt" && !e.ctrlKey && !e.shiftKey && !e.metaKey;
     if (bareAlt && !e.repeat) { altAt = Date.now(); altClean = true; }
@@ -558,8 +567,8 @@
       clearTimeout(altTimer);
       altTimer = setTimeout(showPreview, 150); // a quick Alt+Shift+R etc. never flashes it
     } else if (e.key !== "Alt") hidePreview();
-  }, sig);
-  window.addEventListener("keyup", (e) => {
+  }
+  function onKeyUp(e) {
     if (e.key !== "Alt") return;
     if (altToggle && altClean && Date.now() - altAt < ALT_TAP_MS) {
       altClean = false;
@@ -568,7 +577,27 @@
       return;
     }
     hidePreview();
-  }, sig);
+  }
+  window.addEventListener("keydown", onKeyDown, sig);
+  window.addEventListener("keyup", onKeyUp, sig);
+  // Google Docs types into an offscreen about:blank iframe, so its keys never reach this window
+  if (DOCS) {
+    const hooked = new WeakSet();
+    const hook = () => {
+      for (const f of document.querySelectorAll("iframe.docs-texteventtarget-iframe")) {
+        try {
+          const w = f.contentWindow;
+          if (!w || hooked.has(w)) continue;
+          hooked.add(w);
+          w.addEventListener("keydown", onKeyDown, sig);
+          w.addEventListener("keyup", onKeyUp, sig);
+        } catch {}
+      }
+    };
+    hook();
+    const t = setInterval(hook, 2000); // Docs may swap the iframe out
+    life.signal.addEventListener("abort", () => clearInterval(t));
+  }
   document.addEventListener("pointerdown", () => (altClean = false), { capture: true, ...sig });
   window.addEventListener("blur", () => hidePreview(), sig);
 
@@ -667,4 +696,10 @@
     try { chrome.runtime.onMessage.removeListener(onMessage); } catch {}
   }
   document.addEventListener("tts-read-aloud-reset", teardown, { signal: life.signal });
+
+  // opened from a Google Doc (see openDocsReader): start in sticky pick mode
+  if (window === top && location.hash === "#tts-pick") {
+    history.replaceState(null, "", location.pathname + location.search);
+    startPick(true);
+  }
 })();

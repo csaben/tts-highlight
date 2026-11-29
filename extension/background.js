@@ -12,11 +12,11 @@ const DEFAULTS = {
   cache: true, // reuse audio already synthesized (offscreen.js, IndexedDB)
   servers: {
     clark: "http://localhost:50300",
-    baldree: "http://localhost:50301",
+    voice2: "http://localhost:50301",
     ...(self.TTS_SERVERS || {}),
   },
 };
-const VOICE_NAMES = { clark: "Clark", baldree: "Baldree" };
+const VOICE_NAMES = { clark: "Clark", voice2: "Voice 2" };
 
 async function settings() {
   const s = await chrome.storage.sync.get(DEFAULTS);
@@ -187,6 +187,12 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
   }
   if (m.type === "tts-pick-active") {
     chrome.tabs.query({ active: true, currentWindow: true }).then(([t]) => t && pickInTab(t.id));
+    return;
+  }
+  if (m.type === "tts-open-reader") { // a Google Doc's plain view, next to it
+    if (/^https:\/\/docs\.google\.com\/document\/(u\/\d+\/)?d\/[\w-]+\/mobilebasic(\?[^#]*)?#tts-pick$/.test(m.url || "")) {
+      chrome.tabs.create({ url: m.url, ...(sender.tab ? { index: sender.tab.index + 1, openerTabId: sender.tab.id } : {}) });
+    }
     return;
   }
   if (m.type === "tts-cache") { // popup: stats / clear

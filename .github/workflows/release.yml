@@ -1,0 +1,36 @@
+# Push a tag like v0.1.0 to build and publish to tools.clarksaben.com (see tool.toml).
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch: # manual runs are always a dry run: build, print the index, upload nothing
+
+permissions:
+  contents: read
+
+jobs:
+  build-chrome:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Zip the extension
+        run: |
+          ver=$(jq -r .version extension/manifest.json)
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$ver" ]]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match manifest.json version $ver"; exit 1
+          fi
+          mkdir -p out
+          cd extension && zip -r -X "../out/read-aloud-chrome-$ver.zip" . -x config.local.js '*.DS_Store'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: target-chrome
+          path: out/
+
+  publish:
+    needs: [build-chrome]
+    uses: csaben/release-kit/.github/workflows/publish.yml@v1
+    with:
+      version: ${{ github.ref_type != 'tag' && '0.0.0-dryrun' || '' }}
+      dry-run: ${{ github.ref_type != 'tag' }}
+    secrets: inherit
