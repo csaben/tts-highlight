@@ -21,11 +21,22 @@
   "content_scripts": [
     {
       "matches": [
+        "https://docs.google.com/document/*"
+      ],
+      "js": [
+        "gdocs-hook.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
         "<all_urls>"
       ],
       "js": [
         "segment.js",
         "math.js",
+        "gdocs.js",
         "content.js"
       ],
       "css": [

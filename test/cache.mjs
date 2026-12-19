@@ -4,7 +4,7 @@ import { chromium } from "playwright";
 import path from "node:path"; import os from "node:os"; import fs from "node:fs";
 const ext = path.resolve(import.meta.dirname, "../extension");
 const ctx = await chromium.launchPersistentContext(fs.mkdtempSync(path.join(os.tmpdir(), "tts-c-")), {
-  headless: false, args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, "--headless=new", "--autoplay-policy=no-user-gesture-required"] });
+  headless: false, args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, "--headless=new", "--mute-audio", "--autoplay-policy=no-user-gesture-required"] });
 let [sw] = ctx.serviceWorkers(); if (!sw) sw = await ctx.waitForEvent("serviceworker");
 for (let k = 0; k < 100 && !(await sw.evaluate(() => !!chrome.storage)); k++) await new Promise((r) => setTimeout(r, 100));
 await sw.evaluate(() => chrome.storage.sync.set({ voice: "clark", rate: 2 }));
@@ -37,10 +37,10 @@ async function untilPlaying(text, t0) {
 const before = await cache("stats");
 let t0 = await altClick("b1");
 const cold = await untilPlaying(`Run ${n}`, t0);
-// lookahead synthesizes b1 sentence 2 and b2 (at 2x playback outruns synthesis, so poll)
-for (let k = 0; k < 40 && (await cache("stats")).entries - before.entries < 3; k++) await page.waitForTimeout(500);
+// lookahead synthesizes clip 1 (b1) and clip 2 (b2 + b3) (at 2x playback outruns synthesis, so poll)
+for (let k = 0; k < 40 && (await cache("stats")).entries - before.entries < 2; k++) await page.waitForTimeout(500);
 const mid = await cache("stats");
-check(mid.entries - before.entries >= 3, `first pass stores sentences (${before.entries} -> ${mid.entries})`);
+check(mid.entries - before.entries >= 2, `first pass stores clips (${before.entries} -> ${mid.entries})`);
 t0 = await altClick("b2");
 const jump = await untilPlaying("The next section", t0);
 const s1 = await cache("stats");

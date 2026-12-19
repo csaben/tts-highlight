@@ -12,7 +12,7 @@ const voice = process.argv[2] || "clark";
 
 const ctx = await chromium.launchPersistentContext(profile, {
   headless: false,
-  args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, "--headless=new",
+  args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, "--headless=new", "--mute-audio",
          "--autoplay-policy=no-user-gesture-required"],
 });
 let [sw] = ctx.serviceWorkers();

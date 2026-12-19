@@ -1,0 +1,39 @@
+{
+  "host": "127.0.0.1",
+  "port": 50305,
+  "mode": "auto",
+  "primaryTimeoutMs": 2500,
+  "cooldownMs": 20000,
+  "provider": "fish",
+  "fish": {
+    "apiKey": "",
+    "model": "s3-pro",
+    "format": "wav",
+    "voiceId": ""
+  },
+  "openai": {
+    "apiKey": "",
+    "model": "gpt-4o-mini-tts",
+    "voice": "ash",
+    "format": "wav"
+  },
+  "elevenlabs": {
+    "apiKey": "",
+    "model": "eleven_flash_v2_5",
+    "voiceId": ""
+  },
+  "voices": {
+    "baldree": {
+      "primary": "http://localhost:50301",
+      "fishVoiceId": "",
+      "openaiVoice": "onyx",
+      "elevenlabsVoiceId": ""
+    },
+    "clark": {
+      "primary": "http://localhost:50300",
+      "fishVoiceId": "",
+      "openaiVoice": "ash",
+      "elevenlabsVoiceId": ""
+    }
+  }
+}

@@ -25,6 +25,10 @@
       while (j < s.length && ".!?…".includes(s[j])) j++;
       while (j < s.length && CLOSERS.includes(s[j])) j++;
       if (j < s.length && !/\s/.test(s[j])) continue; // 3.5, example.com
+      // a lowercase word next means the sentence goes on: "and … and", "et al. found"
+      let k = j;
+      while (k < s.length && (s[k] === " " || s[k] === "\t")) k++;
+      if (k < s.length && /\p{Ll}/u.test(s[k])) continue;
       if (c === ".") {
         const m = /([\p{L}.]+)$/u.exec(s.slice(Math.max(start, i - 12), i));
         const w = m ? m[1].toLowerCase() : "";
@@ -70,6 +74,38 @@
         }
       }
     }
+    return out;
+  }
+
+  // Groups consecutive segments into clips, one server request each: [[first, last], ...].
+  // Each request costs ~1 s on top of synthesis, so sentence-sized clips came out at ~1.5×
+  // realtime and ~250-char clips at ~2.4×; at 2–3× playback short clips ran the buffer dry (a
+  // stall every few sentences, worst in dialogue). The first clip stays short so audio starts
+  // fast, and sizes grow 1.5× per clip (90, 135, 200, 250): jumping straight from 90 to 250
+  // meant clip 2 took longer to make than clip 1 took to play at 3×. Highlighting still goes
+  // sentence by sentence inside a clip (content.js tick).
+  function ttsPack(segs, opts = {}) {
+    const firstMax = opts.firstMax || 90;
+    const maxLen = opts.maxLen || 250;
+    const out = [];
+    let cur = null, len = 0;
+    for (let i = 0; i < segs.length; i++) {
+      // a clip already made from here (opts.known → its sentence count) is reused whole, so
+      // jumping into text synthesized ahead of time hits the audio cache
+      const kn = opts.known ? opts.known(i) : 0;
+      if (kn > 0 && i + kn <= segs.length) {
+        if (cur) out.push(cur);
+        out.push([i, i + kn - 1]);
+        cur = null; len = 0; i += kn - 1;
+        continue;
+      }
+      const L = segs[i].end - segs[i].start;
+      const lim = Math.min(maxLen, firstMax * Math.pow(1.5, out.length));
+      if (cur && len + 1 + L <= lim) { cur[1] = i; len += 1 + L; continue; }
+      if (cur) out.push(cur);
+      cur = [i, i]; len = L;
+    }
+    if (cur) out.push(cur);
     return out;
   }
 
@@ -146,5 +182,6 @@
   root.ttsParseLex = ttsParseLex;
   root.ttsLex = ttsLex;
   root.ttsSegments = ttsSegments;
+  root.ttsPack = ttsPack;
   root.ttsClean = ttsClean;
 })(typeof self !== "undefined" ? self : this);

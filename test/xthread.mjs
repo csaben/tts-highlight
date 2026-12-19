@@ -4,7 +4,7 @@ import { chromium } from "playwright";
 import path from "node:path"; import os from "node:os"; import fs from "node:fs";
 const ext = path.resolve(import.meta.dirname, "../extension");
 const ctx = await chromium.launchPersistentContext(fs.mkdtempSync(path.join(os.tmpdir(), "tts-x-")), {
-  headless: false, args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, "--headless=new", "--autoplay-policy=no-user-gesture-required"] });
+  headless: false, args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, "--headless=new", "--mute-audio", "--autoplay-policy=no-user-gesture-required"] });
 let [sw] = ctx.serviceWorkers(); if (!sw) sw = await ctx.waitForEvent("serviceworker");
 for (let k = 0; k < 100 && !(await sw.evaluate(() => !!chrome.storage)); k++) await new Promise((r) => setTimeout(r, 100));
 await sw.evaluate(() => chrome.storage.sync.set({ voice: "clark", rate: 2 }));
@@ -39,6 +39,6 @@ console.log(lastSpoken);
 const all = lastSpoken.join(" | ");
 check(!/Neuro|neurolab|3h|1\.4K|89K|Views|\b12\b|Someone/.test(all), "no names, handles, times or counts spoken");
 check(/talked and listened/.test(lastSpoken[0]) && /overlap grew/.test(all) && /Fascinating/.test(all), "thread continues post to post, including replies");
-check(lastSpoken.includes("Speaking and listening used overlapping regions."), "a <br> inside a post is a sentence break");
+check(lastSpoken.join(" ").includes("overlapping regions. The overlap"), "a <br> inside a post is a sentence break");
 await page.locator('div.p button[data-a="stop"]').click();
 await ctx.close(); process.exit(fails.length ? 1 : 0);

@@ -53,8 +53,11 @@ async function ensureOffscreen() {
     creating = chrome.offscreen
       .createDocument({
         url: "offscreen.html",
-        reasons: ["AUDIO_PLAYBACK"],
-        justification: "Plays synthesized speech for selected text.",
+        // AUDIO_PLAYBACK alone gets the document closed after ~30 s without sound, which
+        // killed any read paused longer than that (resume then did nothing). With a second
+        // reason Chrome keeps it; BLOBS is true too (audio is played from blob URLs).
+        reasons: ["AUDIO_PLAYBACK", "BLOBS"],
+        justification: "Plays synthesized speech for selected text from audio blobs.",
       })
       .catch((e) => { if (!String(e).includes("single offscreen")) throw e; })
       .finally(() => (creating = null));
@@ -90,7 +93,8 @@ async function startSession(segments, tabId, frameId, id = crypto.randomUUID()) 
 
 async function startFromText(text, tabId) {
   // No content script (PDF viewer, chrome:// pages, ...): play without highlighting.
-  const segs = ttsSegments(text).map((p) => ttsClean(text.slice(p.start, p.end)));
+  const sents = ttsSegments(text);
+  const segs = ttsPack(sents).map(([a, b]) => ttsClean(text.slice(sents[a].start, sents[b].end)));
   if (segs.length) await startSession(segs, tabId ?? -1, -1);
 }
 
@@ -107,7 +111,7 @@ async function readInTab(tab, frameId, text) {
       await chrome.scripting.insertCSS({ target: { tabId: tab.id, allFrames: true }, files: ["highlight.css"] });
       await chrome.scripting.executeScript({
         target: { tabId: tab.id, allFrames: true },
-        files: ["segment.js", "math.js", "content.js"],
+        files: ["segment.js", "math.js", "gdocs.js", "content.js"],
       });
       const r = await send();
       if (r && r.ok) return;
@@ -128,7 +132,7 @@ async function pickInTab(tabId, frameId = 0) {
   try { await send(); } catch {
     try { // tab opened before install: inject, then retry
       await chrome.scripting.insertCSS({ target: { tabId, allFrames: true }, files: ["highlight.css"] });
-      await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ["segment.js", "math.js", "content.js"] });
+      await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ["segment.js", "math.js", "gdocs.js", "content.js"] });
       await send();
     } catch {}
   }
@@ -193,6 +197,10 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
     toOffscreen({ type: "cache-" + m.op }).then(reply, (e) => reply({ error: String(e) }));
     return true;
   }
+  if (m.type === "tts-css") { // content: highlight styles to adopt into shadow roots
+    fetch(chrome.runtime.getURL("highlight.css")).then((r) => r.text()).then(reply, () => reply(""));
+    return true;
+  }
   if (m.type === "tts-settings") {
     settings().then(reply);
     return true;
@@ -203,8 +211,8 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
 // Unpacked extensions serve their files straight from disk, so the worker can fetch its own
 // files, notice an edit, and chrome.runtime.reload() itself. On reload ("update"), the content
 // script is re-injected into open tabs, so no tab refresh is needed either.
-const WATCH = ["manifest.json", "background.js", "content.js", "segment.js", "math.js", "offscreen.js",
-  "offscreen.html", "popup.html", "popup.js", "highlight.css", "config.local.js"];
+const WATCH = ["manifest.json", "background.js", "content.js", "segment.js", "math.js", "gdocs.js",
+  "gdocs-hook.js", "offscreen.js", "offscreen.html", "popup.html", "popup.js", "highlight.css", "config.local.js"];
 
 async function fingerprint() {
   const parts = await Promise.all(WATCH.map((f) =>
@@ -229,7 +237,7 @@ async function reinjectTabs() {
   const tabs = await chrome.tabs.query({ url: ["http://*/*", "https://*/*", "file:///*"] });
   for (const t of tabs) {
     chrome.scripting.insertCSS({ target: { tabId: t.id, allFrames: true }, files: ["highlight.css"] }).catch(() => {});
-    chrome.scripting.executeScript({ target: { tabId: t.id, allFrames: true }, files: ["segment.js", "math.js", "content.js"] }).catch(() => {});
+    chrome.scripting.executeScript({ target: { tabId: t.id, allFrames: true }, files: ["segment.js", "math.js", "gdocs.js", "content.js"] }).catch(() => {});
   }
 }
 

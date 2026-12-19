@@ -19,6 +19,10 @@ needed if background.js is broken badly enough that the watcher never runs.
 - `extension/background.js`: context menu, shortcuts, session routing, offscreen doc lifecycle.
 - `extension/content.js`: selection → flat text + DOM map, CSS Custom Highlight API painting,
   floating mini player (voice toggle, prev/pause/next, speed −/+, stop).
+- `extension/gdocs-hook.js` / `extension/gdocs.js`: Google Docs canvas support (MAIN-world
+  `CanvasRenderingContext2D.fillText` observer at `document_start`, paragraph grouping,
+  overlay highlights clipped to `.kix-appview-editor`, selection + Alt/Esc forwarding from
+  `.docs-texteventtarget-iframe`). `test/gdocs.mjs` covers it.
 - `extension/offscreen.js`: fetches one segment at a time (server is single-GPU, so sequential,
   3 ahead) and plays with `playbackRate` + `preservesPitch`.
 - `extension/segment.js`: sentence splitter shared by content + background. First chunk ≤ 90
@@ -33,8 +37,11 @@ Server URLs are not in the repo: copy `extension/config.example.js` to
 Servers. Without either, it defaults to `http://localhost:50300` / `:50301`. This repo is
 public: never commit hostnames, IPs, usernames or keys.
 
-- Clark: `clark-voice.service`, :50300, GPU 0, `ckpt/clark`.
-- Baldree: `baldree-voice.service`, :50301, GPU 1, `ckpt/baldree` (unit created 2026-11-13 by
+- Clark: `clark-voice.service`, :50300, GPU 1 (drop-in `clark-voice.service.d/gpu1.conf`,
+  2026-12-17: both voices were on GPU 0 and every synth hit CUDA OOM once other services
+  filled it, while `/health` still said ok. If synth returns 500, check `journalctl --user -u
+  clark-voice` and `nvidia-smi` first).
+- Baldree: `baldree-voice.service`, :50301, GPU 0 (its unit says `CUDA_VISIBLE_DEVICES=0`), `ckpt/baldree` (unit created 2026-11-13 by
   copying clark-voice's unit). Versioned copy in `cradle/baldree-voice.service` (uses `%h`
   for home, `%H` for hostname); to reinstall: `scp cradle/baldree-voice.service
   <user>@<gpu-host>:.config/systemd/user/` then
@@ -42,6 +49,11 @@ public: never commit hostnames, IPs, usernames or keys.
   in `tts_dots/service.py`.
 - Both are `~/Code/tts-workspace/dots-tts` `python -m tts_dots.service`, `POST /synthesize`.
   Each sentence takes about 1–2 s at 16 steps, about 0.9 s at 8 steps (popup → Servers → Quality).
+- Fallback proxy: `proxy/server.mjs` on 127.0.0.1:50305 (`/clark`, `/baldree`). It uses the GPU server
+  and switches to Fish Audio for 20 s when that fails. `config.local.js` may point the extension at it,
+  and then nothing works unless the proxy is running. On inari it starts at login from
+  `shell:startup\tts-proxy.vbs` (log: `%TEMP%\tts-proxy.log`). Its `primaryTimeoutMs` only bounds
+  a `/health` probe; synthesis gets 60 s. The 500s from GPU OOM above also trigger the fallback.
 
 ## Read from here (eager index, lazy compute)
 
@@ -71,15 +83,31 @@ a cache hit (~20 ms instead of ~1.5 s). Cache hits skip the sequential server qu
 Changing pronunciation rules or steps changes the key, so those sentences get synthesized again.
 `test/cache.mjs` covers it (stats/clear go through background `tts-cache`).
 
-**Site rules** (`SITE_ONLY` in content.js): on some sites the page index reads only matching
-elements. X/Twitter reads only `[data-testid="tweetText"]`, so a thread plays post after post
-without names, handles, times or reply/like/view counts. X only has the posts you've scrolled
-past (plus a few ahead) in the DOM, so reading stops at the last loaded post. A `<br>` inside a
-block counts as a line break. `test/xthread.mjs` covers it.
+**Site rules** (`pageOnly()` in content.js, evaluated dynamically for SPA navigation): on some
+sites the page index reads only matching elements. X/Twitter reads only
+`[data-testid="tweetText"]` on timelines/threads (so posts play without names, handles, times
+or reply/like/view counts; `<br>` counts as a line break; `test/xthread.mjs`), while
+`x.com/i/grok` skips the tweet-only filter so Grok chats index cleanly even after SPA
+navigation from the feed. `grok.com` reads `[data-message-bubble]` / `.response-content-markdown`,
+skipping `sr-only` ("You"/"Grok") and `[data-no-copy]` elements (`test/grok.mjs`).
+
+**Google Docs** (`gdocs-hook.js` + `gdocs.js`): Google Docs paints text onto
+`canvas.kix-canvas-tile-content` instead of DOM text nodes and keeps focus/selection inside an
+offscreen `.docs-texteventtarget-iframe`. `gdocs-hook.js` runs in the `MAIN` world at
+`document_start`, observes `fillText`/`clearRect` on Docs canvases (stripping bidi markers and
+accounting for transforms/HiDPI), and sends snapshots to `gdocs.js`. `gdocs.js` groups runs into
+lines and paragraphs, draws clipped shadow-DOM overlay highlights (`tts-indexed`, `tts-preview`,
+`tts-sentence`, `tts-word`), forwards `keydown`/`keyup` from `.docs-texteventtarget-iframe` so
+Alt-tap/hold/Esc work while editing, and extracts selections on `Alt+Shift+R` via a bubble-phase
+`copy` event (`preventDefault()` so the clipboard is untouched) matched back to canvas runs.
+`test/gdocs.mjs` covers it.
 
 Player drag: pointerdown anywhere on the pill (buttons too); past 4 px it becomes a drag and
 the click is swallowed. Move/up listeners are on `window`, not the pill, or a fast first move
 escapes the pill and nothing happens.
+
+Tests must launch Chromium with `--mute-audio`: unmuted, they play the voices through
+Clark's speakers while he works. Every new test copies that flag.
 
 Tests must wait for `chrome.storage` to appear in the service worker before using it: Chromium
 attaches the extension APIs a moment after the worker starts.
@@ -114,6 +142,22 @@ Respellings were checked by synthesizing and transcribing with whispr-proxy (:80
   let `type: "tts-control"` win and the offscreen player silently ignored every button (fixed
   2026-11-13). `test/controls.mjs` clicks every button.
 
+- Gaps/stalls while reading: the server makes only ~1.5–2.4× realtime one request at a time
+  (each request costs ~1 s extra; steps 16 vs 8 barely matter), so at 2–3× playback short
+  clips ran the buffer dry. Now: sentences are packed into clips when a read starts (`ttsPack`:
+  90, 135, 200, then 250 chars, across paragraphs), offscreen keeps 2 requests in flight
+  (~3.3× realtime with long clips), and content.js `tick` still highlights sentence by sentence
+  inside a clip. Clips already sent on the page are remembered (`sentClips`) and reused when a
+  jump lands on their first sentence, so jumps still hit the audio cache. `test/stalls.mjs 3`
+  measures waits at 3× (was 4.4 s, now ~0.4 s once near the start). Also doesn't split before a lowercase word
+  (`and … and`, `et al. found`), and `collect()` turns HTML-source newlines into spaces unless
+  the element keeps breaks (`white-space: pre*`). Those newlines used to cut sentences mid-phrase.
+- Pause: the offscreen document is created with reasons `AUDIO_PLAYBACK` + `BLOBS`. With audio
+  alone Chrome closes it after ~30 s of silence and a long pause could never resume.
+  `test/pause.mjs` covers it.
+- Shadow DOM: the page index walks open shadow roots (`composedText`), adopts the highlight CSS
+  into each (fetched via background `tts-css`), and hit-tests with `caretPositionFromPoint`'s
+  `shadowRoots`. `test/shadow.mjs`.
 - `crypto.randomUUID` is missing on http pages (insecure context), so don't use it in content.js.
 - Word timing is estimated from character weights within each sentence (the server gives no
   word timestamps). If you want it exact, add forced alignment server-side.
@@ -162,7 +206,7 @@ Publish: copy `app/build/outputs/apk/release/app-release.apk` to `android/dist/R
 node server after a reboot).
 
 Emulator testing (inari): run it headless and low priority so it stays out of the way:
-`emulator -avd Medium_Phone_API_36.1 -no-window -cores 2 -memory 2048` then set the qemu process
+`emulator -avd Medium_Phone_API_36.1 -no-window -no-audio -cores 2 -memory 2048` then set the qemu process
 to BelowNormal. The emulator has no tailnet: proxy the voice ports on 127.0.0.1 and point the
 debug app at `http://10.0.2.2:<port>` with
 `adb shell am broadcast -a app.readaloud.DEBUG --es cmd server --es voice clark --es url ...`.

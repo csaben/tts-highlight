@@ -32,6 +32,10 @@ object Text {
             while (j < s.length && ".!?…".indexOf(s[j]) >= 0) j++
             while (j < s.length && CLOSERS.indexOf(s[j]) >= 0) j++
             if (j < s.length && !s[j].isWhitespace()) { i++; continue } // 3.5, example.com
+            // a lowercase word next means the sentence goes on: "and … and", "et al. found"
+            var k = j
+            while (k < s.length && (s[k] == ' ' || s[k] == '\t')) k++
+            if (k < s.length && s[k].isLowerCase()) { i++; continue }
             if (c == '.') {
                 val m = TRAIL_WORD.find(s.substring(maxOf(start, i - 12), i))
                 val w = m?.groupValues?.get(1) ?: ""

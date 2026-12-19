@@ -1,6 +1,9 @@
-// Fetches per-segment audio from the voice server (sequentially, a few segments ahead,
-// since the server runs one synthesis at a time) and plays it gaplessly-ish at `rate`.
+// Fetches per-clip audio from the voice server (a few clips ahead, two requests in flight)
+// and plays it gaplessly-ish at `rate`. Two at once: the server overlaps one request's fixed
+// overhead with the other's synthesis (measured 1.8× → 2.55× realtime; three at once was no
+// faster), which is what keeps 2–3× playback from running dry.
 const LOOKAHEAD = 3;
+const PARALLEL = 2;
 let S = null;
 
 // ---- audio cache ------------------------------------------------------------------------
@@ -110,18 +113,27 @@ async function doFetch(sess, i, signal) {
   throw lastErr;
 }
 
+function queued(sess, fn) {
+  return new Promise((ok, no) => { sess.queue.push({ fn, ok, no }); drain(sess); });
+}
+function drain(sess) {
+  while (sess.active < PARALLEL && sess.queue.length) {
+    const j = sess.queue.shift();
+    sess.active++;
+    j.fn().then(j.ok, j.no).finally(() => { sess.active--; drain(sess); });
+  }
+}
+
 function pump() {
   const sess = S;
   if (!sess) return;
   for (let i = sess.idx; i < Math.min(sess.segments.length, sess.idx + LOOKAHEAD); i++) {
     if (sess.cache[i]) continue;
     const signal = sess.ctrl.signal;
-    // cached sentences skip the server queue; misses join the sequential fetch chain
+    // cached clips skip the server queue; misses wait for one of the PARALLEL slots, in order
     const p = (sess.useCache ? cacheGet(keyOf(sess, i)) : Promise.resolve(null)).then((hit) => {
       if (hit) { sess.hits++; return hit; }
-      const f = sess.chain.catch(() => {}).then(() => doFetch(sess, i, signal));
-      sess.chain = f;
-      return f;
+      return queued(sess, () => doFetch(sess, i, signal));
     });
     p.catch(() => {});
     sess.cache[i] = p;
@@ -174,7 +186,7 @@ async function playIdx(i) {
 function resetFetches() {
   S.ctrl.abort();
   S.ctrl = new AbortController();
-  S.chain = Promise.resolve();
+  S.queue = []; // in-flight ones were aborted and free their slots as they fail
   S.cache = [];
 }
 
@@ -192,7 +204,7 @@ chrome.runtime.onMessage.addListener((m, _sender, reply) => {
     if (S) { emit("stopped"); cleanup(); }
     S = {
       id: m.id, segments: m.segments, base: m.base, voice: m.voice, rate: m.rate, steps: m.steps,
-      idx: 0, cache: [], durs: [], chain: Promise.resolve(), ctrl: new AbortController(),
+      idx: 0, cache: [], durs: [], queue: [], active: 0, ctrl: new AbortController(),
       audio: null, paused: false, url: null, useCache: m.cache !== false, hits: 0,
     };
     playIdx(0);

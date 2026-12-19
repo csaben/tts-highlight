@@ -4,7 +4,7 @@ import { chromium } from "playwright";
 import path from "node:path"; import os from "node:os"; import fs from "node:fs";
 const ext = path.resolve(import.meta.dirname, "../extension");
 const ctx = await chromium.launchPersistentContext(fs.mkdtempSync(path.join(os.tmpdir(), "tts-p-")), {
-  headless: false, args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, "--headless=new", "--autoplay-policy=no-user-gesture-required"] });
+  headless: false, args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, "--headless=new", "--mute-audio", "--autoplay-policy=no-user-gesture-required"] });
 let [sw] = ctx.serviceWorkers(); if (!sw) sw = await ctx.waitForEvent("serviceworker");
 for (let k = 0; k < 100 && !(await sw.evaluate(() => !!chrome.storage)); k++) await new Promise((r) => setTimeout(r, 100));
 await sw.evaluate(() => chrome.storage.sync.set({ voice: "clark", rate: 2 }));
@@ -38,7 +38,7 @@ check(prev[0] === "Second block starts now, with a link inside. Then it ends.", 
 await page.mouse.click(l.x + 5, l.y + l.height / 2); // plain click, on the link
 await page.waitForFunction(() => CSS.highlights.has("tts-sentence"), null, { timeout: 15000 });
 const first = await page.evaluate(() => [...CSS.highlights.get("tts-sentence")][0].toString());
-check(first === "Second block starts now, with a link inside.", `plain click starts at block start ("${first}")`);
+check(first.startsWith("Second block starts now"), `plain click starts at block start ("${first}")`);
 check(page.url() === "http://test.local/", "clicking the link inside did not navigate");
 check((await hl("tts-indexed")).length === 0 && (await page.getByText("Click a highlighted block").count()) === 0, "pick mode closes once reading starts");
 await page.locator('div.p button[data-a="stop"]').click();

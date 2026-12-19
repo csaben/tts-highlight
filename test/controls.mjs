@@ -8,7 +8,7 @@ import fs from "node:fs";
 const ext = path.resolve(import.meta.dirname, "../extension");
 const ctx = await chromium.launchPersistentContext(fs.mkdtempSync(path.join(os.tmpdir(), "tts-c-")), {
   headless: false,
-  args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, "--headless=new",
+  args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, "--headless=new", "--mute-audio",
          "--autoplay-policy=no-user-gesture-required"],
 });
 let [sw] = ctx.serviceWorkers();

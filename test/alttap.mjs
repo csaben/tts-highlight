@@ -4,7 +4,7 @@ import { chromium } from "playwright";
 import path from "node:path"; import os from "node:os"; import fs from "node:fs";
 const ext = path.resolve(import.meta.dirname, "../extension");
 const ctx = await chromium.launchPersistentContext(fs.mkdtempSync(path.join(os.tmpdir(), "tts-a-")), {
-  headless: false, args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, "--headless=new", "--autoplay-policy=no-user-gesture-required"] });
+  headless: false, args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, "--headless=new", "--mute-audio", "--autoplay-policy=no-user-gesture-required"] });
 let [sw] = ctx.serviceWorkers(); if (!sw) sw = await ctx.waitForEvent("serviceworker");
 for (let k = 0; k < 100 && !(await sw.evaluate(() => !!chrome.storage)); k++) await new Promise((r) => setTimeout(r, 100));
 await sw.evaluate(() => chrome.storage.sync.set({ voice: "clark", rate: 2 }));

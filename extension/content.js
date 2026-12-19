@@ -21,13 +21,29 @@
   const SKIP = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEXTAREA", "INPUT", "SELECT", "OPTION", "TEMPLATE"]);
   const INLINE = new Set(["inline", "inline-block", "inline-flex", "contents", "ruby", "inline-grid"]);
   // page index skips chrome around the article and code blocks
-  const PAGE_SKIP = "nav, footer, aside, pre, code, [role=navigation], [aria-hidden=true], [contenteditable=true]";
-  // Sites where the page index reads only the post text, so a thread plays as one stream without
-  // names, handles, timestamps or reply/like/view counts in between.
-  const SITE_ONLY = [
-    [/(^|\.)(x|twitter)\.com$/, '[data-testid="tweetText"]'],
-  ];
-  const PAGE_ONLY = (SITE_ONLY.find(([re]) => re.test(location.hostname)) || [])[1] || null;
+  const PAGE_SKIP = "nav, footer, aside, pre, code, [role=navigation], [aria-hidden=true], [contenteditable=true], [data-no-copy=true], .no-copy, .sr-only";
+  // Sites where the page index reads only the main content stream (tweets on x.com, chat
+  // messages on grok.com / x.com/i/grok) without sidebar/header/button chrome. Evaluated
+  // dynamically so SPA navigation (e.g. x.com/home -> x.com/i/grok) picks up the right rule.
+  function pageOnly() {
+    const h = location.hostname;
+    if (/(^|\.)(x|twitter)\.com$/.test(h)) {
+      if (/^\/i\/grok(\/|$)/.test(location.pathname)) {
+        for (const sel of ['[data-message-bubble], .response-content-markdown', '[data-testid="grokResponse"]', '[data-testid="primaryColumn"]', 'main']) {
+          if (document.querySelector(sel)) return sel;
+        }
+        return null;
+      }
+      return document.querySelector('[data-testid="tweetText"]') ? '[data-testid="tweetText"]' : null;
+    }
+    if (/(^|\.)grok\.com$/.test(h)) {
+      for (const sel of ['[data-message-bubble], .response-content-markdown, .message-bubble', 'main, [role="main"]']) {
+        if (document.querySelector(sel)) return sel;
+      }
+      return null;
+    }
+    return null;
+  }
   const hasHL = typeof Highlight !== "undefined" && CSS.highlights;
 
   let doc = null; // {full, pieces, segs:[{start,end,words:[{start,end,w}]}]}
@@ -38,13 +54,66 @@
 
   // ---- selection -> flat text with DOM mapping --------------------------------------------
 
+  // ---- open shadow roots: some sites (web components) render the whole article inside one.
+  // The page index walks them in rendered order, the highlight styles are adopted into each
+  // (page styles don't reach inside), and hit-testing / mutation watching include them.
+  const shadowRoots = new Set();
+  const parentOf = (e) => e.parentElement || (e.parentNode && e.parentNode.host) || null; // crosses into the host
+  function closestC(el, sel) {
+    for (let e = el; e; e = e.getRootNode().host || null) { const m = e.closest(sel); if (m) return m; }
+    return null;
+  }
+  let hlSheet = null;
+  // via the background: a content script's own fetch of an extension file is blocked unless
+  // the file is web-accessible (which would let pages detect the extension)
+  if (alive()) chrome.runtime.sendMessage({ type: "tts-css" }).then((css) => {
+    if (!css) return;
+    hlSheet = new CSSStyleSheet(); hlSheet.replaceSync(css);
+    for (const sr of shadowRoots) adoptHL(sr);
+  }).catch(() => {});
+  function adoptHL(sr) {
+    if (!hlSheet || sr.adoptedStyleSheets.includes(hlSheet)) return;
+    try { sr.adoptedStyleSheets = [...sr.adoptedStyleSheets, hlSheet]; } catch {}
+  }
+  function noteShadow(sr) {
+    if (shadowRoots.has(sr)) return;
+    shadowRoots.add(sr);
+    adoptHL(sr);
+    if (pageObserver) pageObserver.observe(sr, { childList: true, subtree: true, characterData: true });
+  }
+  // text nodes under `node` in rendered order: shadow content in place of the host's light DOM,
+  // slotted nodes where their <slot> is; prunes skipped subtrees whole
+  function composedText(node, skipSel, out = []) {
+    for (let c = node.firstChild; c; c = c.nextSibling) {
+      if (c.nodeType === 3) { out.push(c); continue; }
+      if (c.nodeType !== 1 || SKIP.has(c.tagName) || c.dataset?.ttsPlayer !== undefined) continue;
+      if (skipSel && c.matches(skipSel)) continue;
+      if (c.shadowRoot) { noteShadow(c.shadowRoot); composedText(c.shadowRoot, skipSel, out); continue; }
+      if (c.localName === "slot") {
+        const a = c.assignedNodes();
+        if (a.length) {
+          for (const x of a) {
+            if (x.nodeType === 3) out.push(x);
+            else if (x.nodeType === 1 && !(skipSel && x.matches(skipSel))) {
+              if (x.shadowRoot) { noteShadow(x.shadowRoot); composedText(x.shadowRoot, skipSel, out); }
+              else composedText(x, skipSel, out);
+            }
+          }
+          continue;
+        }
+      }
+      composedText(c, skipSel, out);
+    }
+    return out;
+  }
+
   function blockOf(el, cache) {
     let e = el;
     while (e && e !== document.body) {
       let d = cache.get(e);
       if (d === undefined) { d = getComputedStyle(e).display; cache.set(e, d); }
       if (!INLINE.has(d)) return e;
-      e = e.parentElement;
+      e = parentOf(e);
     }
     return document.body;
   }
@@ -56,19 +125,62 @@
     let full = "";
     let prevBlock = null;
     const cache = new Map();
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-      acceptNode(n) {
-        if (!range.intersectsNode(n)) return NodeFilter.FILTER_REJECT;
+    const ws = new Map();
+    const keepsBreaks = (el) => {
+      let v = ws.get(el);
+      if (v === undefined) {
+        const cs = getComputedStyle(el);
+        v = cs.whiteSpaceCollapse ? cs.whiteSpaceCollapse !== "collapse" : /^(pre|break-spaces)/.test(cs.whiteSpace);
+        ws.set(el, v);
+      }
+      return v;
+    };
+    let nodes;
+    if (page) {
+      const only = pageOnly();
+      const srCache = new Map();
+      // Skip 1x1 clipped screen-reader-only labels (e.g. Grok's hidden "You"/"Grok" headings)
+      const isSrOnly = (el) => {
+        for (let e = el; e && e !== document.body; e = parentOf(e)) {
+          let v = srCache.get(e);
+          if (v === undefined) {
+            const r = e.getBoundingClientRect();
+            if (r.width <= 1 && r.height <= 1 && (r.width > 0 || r.height > 0)) {
+              const cs = getComputedStyle(e);
+              v = cs.overflow === "hidden" || cs.clip === "rect(0px, 0px, 0px, 0px)" || cs.clipPath === "inset(50%)";
+            } else {
+              v = false;
+            }
+            srCache.set(e, v);
+          }
+          if (v) return true;
+        }
+        return false;
+      };
+      // whole page: composed walk (enters shadow roots); PAGE_SKIP may sit above a shadow host
+      nodes = composedText(document.body, PAGE_SKIP).filter((n) => {
         const p = n.parentElement;
-        if (!p || SKIP.has(p.tagName)) return NodeFilter.FILTER_REJECT;
-        if (page && p.closest(PAGE_SKIP)) return NodeFilter.FILTER_REJECT;
-        if (page && PAGE_ONLY && !p.closest(PAGE_ONLY)) return NodeFilter.FILTER_REJECT;
-        if (p.checkVisibility && !p.checkVisibility()) return NodeFilter.FILTER_REJECT;
-        return NodeFilter.FILTER_ACCEPT;
-      },
-    });
+        if (!p) return false;
+        if (only && !closestC(p, only)) return false;
+        if (p.getRootNode() !== document && closestC(p, PAGE_SKIP)) return false;
+        if (p.checkVisibility && !p.checkVisibility()) return false;
+        return !isSrOnly(p);
+      });
+    } else {
+      nodes = [];
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+        acceptNode(n) {
+          if (!range.intersectsNode(n)) return NodeFilter.FILTER_REJECT;
+          const p = n.parentElement;
+          if (!p || SKIP.has(p.tagName)) return NodeFilter.FILTER_REJECT;
+          if (p.checkVisibility && !p.checkVisibility()) return NodeFilter.FILTER_REJECT;
+          return NodeFilter.FILTER_ACCEPT;
+        },
+      });
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n);
+    }
     let curMath = null;
-    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    for (const n of nodes) {
       // A formula (KaTeX / MathJax / <math>) becomes one piece whose text is its spoken
       // form; its other text nodes (visual spans + hidden MathML copy) are skipped.
       const mathEl = mathOf(n.parentElement);
@@ -92,7 +204,12 @@
       if (prevBlock && (block !== prevBlock || afterBr(n, block))) full += "\n";
       prevBlock = block;
       pieces.push({ node: n, nodeStart: a, start: full.length, end: full.length + (b - a), block });
-      full += n.data.slice(a, b);
+      // Newlines in the HTML source render as spaces; only elements that keep line breaks
+      // (pre, pre-wrap, pre-line: X posts) mean a real break. Read as "\n" they split
+      // sentences mid-phrase ("For the last few | years"), each an audible gap. Same length,
+      // so offsets still map 1:1 onto the node.
+      const t = n.data.slice(a, b);
+      full += t.includes("\n") && !keepsBreaks(n.parentElement) ? t.replace(/[\r\n]/g, " ") : t;
     }
     return { full, pieces };
   }
@@ -160,20 +277,44 @@
         total += w;
       }
       for (const w of words) w.at /= total || 1;
-      return { start: p.start, end: p.end, text: ttsClean(t), words };
+      return { start: p.start, end: p.end, text: ttsClean(t), words, total: total || 1 };
     });
     return { full, pieces, segs };
   }
 
+  // the selected range, with its real nodes when it is inside a shadow root (getRangeAt
+  // reports those retargeted to the host)
+  function selRange() {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount) return null;
+    if (shadowRoots.size && sel.getComposedRanges) {
+      try {
+        const [s] = sel.getComposedRanges({ shadowRoots: [...shadowRoots] });
+        if (s && !s.collapsed && s.startContainer.getRootNode() === s.endContainer.getRootNode()) {
+          const r = document.createRange(); r.setStart(s.startContainer, s.startOffset); r.setEnd(s.endContainer, s.endOffset);
+          return r;
+        }
+      } catch {}
+    }
+    // older Chrome: getRangeAt has the shadow nodes but isCollapsed says true, so ask the range
+    const r = sel.getRangeAt(0);
+    return r.collapsed ? null : r;
+  }
+
   function grabSelection(fallbackText) {
+    if (gdocs) {
+      if (pageDirty || !pageIdx) indexPage();
+      const gd = gdocs.grabSelection(pageIdx);
+      if (gd && gd.segs.length) return gd;
+    }
     const ae = document.activeElement;
     if (ae && (ae.tagName === "TEXTAREA" || (ae.tagName === "INPUT" && /^(text|search|url|email)?$/i.test(ae.type)))) {
       const t = ae.value.slice(ae.selectionStart, ae.selectionEnd);
       if (t.trim()) return buildDoc(t, null);
     }
-    const sel = window.getSelection();
-    if (sel && sel.rangeCount && !sel.isCollapsed) {
-      const { full, pieces } = collect(sel.getRangeAt(0));
+    const r = selRange();
+    if (r) {
+      const { full, pieces } = collect(r);
       if (full.trim() && pieces.length) return buildDoc(full, pieces);
     }
     if (fallbackText && fallbackText.trim()) return buildDoc(fallbackText, null);
@@ -184,6 +325,7 @@
 
   function clearHL() {
     if (hasHL) { CSS.highlights.delete("tts-sentence"); CSS.highlights.delete("tts-word"); }
+    if (gdocs) { gdocs.clearHighlight("tts-sentence"); gdocs.clearHighlight("tts-word"); }
     lastWord = lastSeg = -1;
   }
 
@@ -200,25 +342,43 @@
   function tick() {
     raf = 0;
     if (!state || !doc) return;
-    const seg = doc.segs[state.index];
-    if (!seg || !doc.pieces || !hasHL) return;
-    if (lastSeg !== state.index) {
-      const r = makeRange(seg.start, seg.end);
-      if (r) { CSS.highlights.set("tts-sentence", new Highlight(r)); scrollIntoViewIfNeeded(r); }
-      lastSeg = state.index;
-      lastWord = -1;
-    }
+    // state.index is a clip (several sentences, see ttsPack); find the sentence + word now
+    // playing from the clip's elapsed fraction and the per-word duration weights
+    const clip = doc.clips ? doc.clips[state.index] : [state.index, state.index];
+    if (!clip || !doc.segs[clip[0]] || !doc.pieces) return;
+    if (!doc.isGdocs && !hasHL) return;
     let t = state.t;
     if (state.playing) t += ((Date.now() - state.at) / 1000) * state.rate;
     // ~0.15 s of lead-in/out silence in each clip
     const dur = Math.max(0.3, (state.dur || 1) - 0.3);
     const frac = Math.min(0.999, Math.max(0, (t - 0.15) / dur));
+    let total = 0;
+    for (let k = clip[0]; k <= clip[1]; k++) total += doc.segs[k].total;
+    let si = clip[0], acc = frac * total;
+    while (si < clip[1] && acc >= doc.segs[si].total) { acc -= doc.segs[si].total; si++; }
+    const seg = doc.segs[si];
+    if (lastSeg !== si) {
+      if (doc.isGdocs && gdocs) {
+        gdocs.setHighlight("tts-sentence", doc, [[seg.start, seg.end]]);
+        gdocs.scrollRangeIntoView(doc, seg.start, seg.end);
+      } else {
+        const r = makeRange(seg.start, seg.end);
+        if (r) { CSS.highlights.set("tts-sentence", new Highlight(r)); scrollIntoViewIfNeeded(r); }
+      }
+      lastSeg = si;
+      lastWord = -1;
+    }
+    const sf = acc / seg.total;
     let wi = 0;
-    while (wi + 1 < seg.words.length && seg.words[wi + 1].at <= frac) wi++;
+    while (wi + 1 < seg.words.length && seg.words[wi + 1].at <= sf) wi++;
     if (wi !== lastWord && seg.words[wi]) {
       const w = seg.words[wi];
-      const r = makeRange(w.start, w.end);
-      if (r) CSS.highlights.set("tts-word", new Highlight(r));
+      if (doc.isGdocs && gdocs) {
+        gdocs.setHighlight("tts-word", doc, [[w.start, w.end]]);
+      } else {
+        const r = makeRange(w.start, w.end);
+        if (r) CSS.highlights.set("tts-word", new Highlight(r));
+      }
       lastWord = wi;
     }
     if (state.playing) raf = requestAnimationFrame(tick);
@@ -354,10 +514,24 @@
   // ---- page index: built eagerly on idle, synthesis stays lazy (offscreen fetches 3 ahead) ----
 
   let pageIdx = null, pageDirty = true, idxTimer = 0;
+  let previewOn = false, altTimer = 0, hoverBlock = -1, mouse = [0, 0], hoverRaf = 0;
   const idle = window.requestIdleCallback || ((f) => setTimeout(f, 50));
+  const gdocs = typeof ttsGdocs !== "undefined" && ttsGdocs
+    ? ttsGdocs.create(life, () => {
+        pageDirty = true;
+        if (previewOn) { indexPage(); return; }
+        scheduleIndex();
+      }, buildDoc)
+    : null;
 
   function indexPage() {
     if (!document.body) return;
+    if (gdocs) {
+      pageIdx = gdocs.indexDoc();
+      pageDirty = false;
+      if (previewOn) paintIndexed();
+      return;
+    }
     const r = document.createRange();
     r.selectNodeContents(document.body);
     const { full, pieces } = collect(r, true);
@@ -395,7 +569,10 @@
 
   function caretAt(x, y) {
     if (document.caretPositionFromPoint) {
-      const c = document.caretPositionFromPoint(x, y);
+      let c = null;
+      // shadowRoots option (Chrome 128+) lets the caret land inside those roots, not on the host
+      if (shadowRoots.size) try { c = document.caretPositionFromPoint(x, y, { shadowRoots: [...shadowRoots] }); } catch {}
+      if (!c) c = document.caretPositionFromPoint(x, y);
       return c ? [c.offsetNode, c.offset] : null;
     }
     const r = document.caretRangeFromPoint && document.caretRangeFromPoint(x, y);
@@ -415,25 +592,62 @@
     return p.node === node ? p.start + Math.max(0, Math.min(offset - p.nodeStart, p.end - p.start)) : p.start;
   }
 
+  // first indexed text/math node inside an element (when caretPositionFromPoint lands on an
+  // inline wrapper like <strong>, <em>, <a>, <span> instead of its child text node)
+  function firstIndexedNode(el) {
+    if (!el || !pageIdx) return null;
+    const me = mathOf(el.nodeType === 1 ? el : el.parentElement);
+    if (me && pageIdx.nodeIdx.has(me)) return me;
+    if (el.nodeType === 3) return pageIdx.nodeIdx.has(el) ? el : null;
+    if (el.nodeType !== 1) return null;
+    const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let n = w.nextNode(); n; n = w.nextNode()) {
+      const m = mathOf(n.parentElement);
+      if (m && pageIdx.nodeIdx.has(m)) return m;
+      if (pageIdx.nodeIdx.has(n)) return n;
+    }
+    return null;
+  }
+
   // block under a screen point, or -1 (only real indexed text counts, not nav/code/gaps)
   function blockAt(x, y) {
     if (pageDirty || !pageIdx) indexPage();
     if (!pageIdx) return -1;
+    if (gdocs && pageIdx.isGdocs) return gdocs.blockAt(pageIdx, x, y);
     const c = caretAt(x, y);
-    if (!c) return -1;
-    let [node, off] = c;
-    if (node.nodeType !== 3) { node = node.childNodes[off] || node; off = 0; }
-    const me = mathOf(node.nodeType === 1 ? node : node.parentElement);
-    const pi = pageIdx.nodeIdx.get(me || node);
-    if (pi === undefined) return -1;
-    // the caret snaps to the nearest text even in margins: require the point to be on the block
-    const p = pageIdx.pieces[pi];
-    const r = p.block.getBoundingClientRect();
-    if (x < r.left - 4 || x > r.right + 4 || y < r.top - 4 || y > r.bottom + 4) return -1;
-    const pos = p.math ? p.start : p.start + Math.max(0, Math.min(off - p.nodeStart, p.end - p.start));
-    let lo = 0, hi = pageIdx.segs.length - 1;
-    while (lo < hi) { const m = (lo + hi) >> 1; if (pageIdx.segs[m].end < pos) lo = m + 1; else hi = m; }
-    return pageIdx.segs[lo] ? pageIdx.segs[lo].block : -1;
+    if (c) {
+      let [node, off] = c;
+      if (node.nodeType !== 3) {
+        const cand = node.childNodes[off] || node.childNodes[off - 1] || node;
+        node = firstIndexedNode(cand) || firstIndexedNode(node) || cand;
+        off = 0;
+      }
+      const me = mathOf(node.nodeType === 1 ? node : node.parentElement);
+      const pi = pageIdx.nodeIdx.get(me || node);
+      if (pi !== undefined) {
+        // the caret snaps to the nearest text even in margins: require the point to be on the block
+        const p = pageIdx.pieces[pi];
+        const r = p.block.getBoundingClientRect();
+        if (x >= r.left - 4 && x <= r.right + 4 && y >= r.top - 4 && y <= r.bottom + 4) {
+          const pos = p.math ? p.start : p.start + Math.max(0, Math.min(off - p.nodeStart, p.end - p.start));
+          let lo = 0, hi = pageIdx.segs.length - 1;
+          while (lo < hi) { const m = (lo + hi) >> 1; if (pageIdx.segs[m].end < pos) lo = m + 1; else hi = m; }
+          return pageIdx.segs[lo] ? pageIdx.segs[lo].block : -1;
+        }
+      }
+    }
+    // Fallback when caret lands on inline borders/gaps inside an indexed block
+    for (let i = 0; i < pageIdx.blocks.length; i++) {
+      const blk = pageIdx.blocks[i];
+      const br = blk.el.getBoundingClientRect();
+      if (x < br.left - 4 || x > br.right + 4 || y < br.top - 4 || y > br.bottom + 4) continue;
+      const rng = makeRangeIn(pageIdx, blk.start, blk.end);
+      if (!rng) continue;
+      for (const cr of rng.getClientRects()) {
+        if (x >= cr.left - 4 && x <= cr.right + 4 && y >= cr.top - 4 && y <= cr.bottom + 4) return i;
+      }
+    }
+    return -1;
   }
 
   async function readBlock(b, y) {
@@ -449,10 +663,13 @@
 
   // ---- Alt preview: hold Alt to see what's indexed + which block a click would start at ----
 
-  let previewOn = false, altTimer = 0, hoverBlock = -1, mouse = [0, 0], hoverRaf = 0;
-
   function paintIndexed() {
-    if (!hasHL || !pageIdx) return;
+    if (!pageIdx) return;
+    if (gdocs && pageIdx.isGdocs) {
+      gdocs.setHighlight("tts-indexed", pageIdx, pageIdx.blocks.map((b) => [b.start, b.end]));
+      return;
+    }
+    if (!hasHL) return;
     const rs = [];
     for (const b of pageIdx.blocks) { const r = makeRangeIn(pageIdx, b.start, b.end); if (r) rs.push(r); }
     CSS.highlights.set("tts-indexed", new Highlight(...rs));
@@ -463,11 +680,18 @@
   }
   function paintHover() {
     hoverRaf = 0;
-    if (!previewOn || !hasHL) return;
+    if (!previewOn || (!hasHL && !gdocs)) return;
     const b = blockAt(mouse[0], mouse[1]);
     if (b === hoverBlock) return;
     hoverBlock = b;
     document.documentElement.style.cursor = b >= 0 ? "pointer" : "";
+    if (gdocs && pageIdx?.isGdocs) {
+      if (b < 0) { gdocs.clearHighlight("tts-preview"); return; }
+      const blk = pageIdx.blocks[b];
+      gdocs.setHighlight("tts-preview", pageIdx, [[blk.start, blk.end]]);
+      return;
+    }
+    if (!hasHL) return;
     if (b < 0) { CSS.highlights.delete("tts-preview"); return; }
     const blk = pageIdx.blocks[b];
     const r = makeRangeIn(pageIdx, blk.start, blk.end);
@@ -489,6 +713,7 @@
     hoverBlock = -1;
     document.documentElement.style.cursor = "";
     if (hasHL) { CSS.highlights.delete("tts-indexed"); CSS.highlights.delete("tts-preview"); }
+    if (gdocs) { gdocs.clearHighlight("tts-indexed"); gdocs.clearHighlight("tts-preview"); }
   }
 
   // ---- pick mode: same preview, but it stays on and a plain click starts reading ----------
@@ -545,7 +770,7 @@
       if (area === "sync" && c.altToggle && alive()) altToggle = c.altToggle.newValue !== false;
     });
   } catch {}
-  window.addEventListener("keydown", (e) => {
+  const onKeyDown = (e) => {
     if (!alive()) return teardown();
     const bareAlt = e.key === "Alt" && !e.ctrlKey && !e.shiftKey && !e.metaKey;
     if (bareAlt && !e.repeat) { altAt = Date.now(); altClean = true; }
@@ -558,8 +783,8 @@
       clearTimeout(altTimer);
       altTimer = setTimeout(showPreview, 150); // a quick Alt+Shift+R etc. never flashes it
     } else if (e.key !== "Alt") hidePreview();
-  }, sig);
-  window.addEventListener("keyup", (e) => {
+  };
+  const onKeyUp = (e) => {
     if (e.key !== "Alt") return;
     if (altToggle && altClean && Date.now() - altAt < ALT_TAP_MS) {
       altClean = false;
@@ -568,8 +793,19 @@
       return;
     }
     hidePreview();
-  }, sig);
+  };
+  window.addEventListener("keydown", onKeyDown, sig);
+  window.addEventListener("keyup", onKeyUp, sig);
+  if (gdocs) gdocs.wireKeyHandlers(onKeyDown, onKeyUp);
   document.addEventListener("pointerdown", () => (altClean = false), { capture: true, ...sig });
+  // On Google Docs, prevent mousedown in pick mode / Alt+click from moving the editor caret
+  if (gdocs) {
+    document.addEventListener("mousedown", (e) => {
+      if (!(e.altKey || pickMode) || e.shiftKey || e.ctrlKey || e.metaKey || e.button !== 0) return;
+      if (e.target && e.target.dataset && e.target.dataset.ttsPlayer !== undefined) return;
+      if (blockAt(e.clientX, e.clientY) >= 0) { e.preventDefault(); e.stopPropagation(); }
+    }, sig);
+  }
   window.addEventListener("blur", () => hidePreview(), sig);
 
   let lastCtx = null;
@@ -593,17 +829,22 @@
     const d = grabSelection(text);
     let anchor = null;
     try {
-      const sel = window.getSelection();
-      if (sel && sel.rangeCount && !sel.isCollapsed) {
-        const rects = sel.getRangeAt(0).getClientRects();
-        anchor = rects.length ? rects[rects.length - 1] : sel.getRangeAt(0).getBoundingClientRect();
-      } else if (document.activeElement) anchor = document.activeElement.getBoundingClientRect();
+      if (d && d.isGdocs) {
+        anchor = { side: true, y: 120 };
+      } else {
+        const sr = selRange();
+        if (sr) {
+          const rects = sr.getClientRects();
+          anchor = rects.length ? rects[rects.length - 1] : sr.getBoundingClientRect();
+        } else if (document.activeElement) anchor = document.activeElement.getBoundingClientRect();
+      }
     } catch {}
     if (!d || !d.segs.length) return false;
     await startDoc(d, anchor);
     return true;
   }
 
+  const sentClips = new Map(); // first sentence text -> sentence texts of a clip already sent
   async function startDoc(d, anchor) {
     if (!alive()) return teardown();
     finish();
@@ -611,7 +852,16 @@
     const p = player(anchor);
     p.set({ status: "…", playing: true });
     sessionId = Date.now().toString(36) + Math.random().toString(36).slice(2);
-    const r = await chrome.runtime.sendMessage({ type: "tts-play", id: sessionId, segments: d.segs.map((s) => s.text) });
+    // packed here, so a block read still starts at that block; clips sent before on this page
+    // are reused where a read lands on their first sentence (their audio is in the cache)
+    d.clips = ttsPack(d.segs, { known: (i) => {
+      const c = sentClips.get(d.segs[i].text);
+      return c && c.every((t, j) => d.segs[i + j] && d.segs[i + j].text === t) ? c.length : 0;
+    } });
+    if (sentClips.size > 5000) sentClips.clear();
+    for (const [a, b] of d.clips) sentClips.set(d.segs[a].text, d.segs.slice(a, b + 1).map((s) => s.text));
+    const segments = d.clips.map(([a, b]) => d.segs.slice(a, b + 1).map((s) => s.text).join(" "));
+    const r = await chrome.runtime.sendMessage({ type: "tts-play", id: sessionId, segments });
     if (!r || r.error) { p.set({ status: r ? r.error : "no response", error: true }); return true; }
     p.set({ rate: r.rate, voice: r.voice });
     window.getSelection()?.removeAllRanges();
@@ -619,9 +869,9 @@
 
   function onMessage(m, sender, reply) {
     if (m.type === "tts-start") {
-      const sel = window.getSelection();
       const ae = document.activeElement;
-      const hasSel = (sel && !sel.isCollapsed) ||
+      const hasSel = !!selRange() ||
+        (gdocs && !!gdocs.getSelectionText()) ||
         (ae && "selectionStart" in ae && ae.selectionEnd > ae.selectionStart);
       // command (no text) goes to every frame; only the one with a selection answers
       if (!hasSel && !m.text) return false;
@@ -664,6 +914,7 @@
     clearTimeout(idxTimer);
     hidePreview(true);
     finish();
+    if (gdocs) gdocs.teardown();
     try { chrome.runtime.onMessage.removeListener(onMessage); } catch {}
   }
   document.addEventListener("tts-read-aloud-reset", teardown, { signal: life.signal });
